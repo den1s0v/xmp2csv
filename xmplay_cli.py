@@ -13,11 +13,54 @@ from openpyxl import Workbook
 from openpyxl.utils import get_column_letter
 from openpyxl.styles import Font, Alignment, Border, Side, PatternFill
 
+_WIN_ABS_PATH_RE = re.compile(r"^[A-Za-z]:[\\/]")
+_WIN_UNC_PATH_RE = re.compile(r"^\\\\")
+_WIN_ABS_PATH_ANYWHERE_RE = re.compile(r"(?i)([A-Za-z]:[\\/]|\\\\\\\\)")
+
 def clean_string(value):
     if not isinstance(value, str):
         return str(value) if value is not None else ""
     cleaned = ''.join(c for c in value if (32 <= ord(c) <= 126) or (ord(c) >= 1024 and ord(c) <= 1114111))
     return ' '.join(cleaned.split()).strip()
+
+def looks_like_windows_path(s: str) -> bool:
+    if not s:
+        return False
+    return bool(_WIN_ABS_PATH_RE.match(s) or _WIN_UNC_PATH_RE.match(s))
+
+def strip_garbage_prefix_to_path(s: str) -> str:
+    if not s:
+        return ""
+    m = _WIN_ABS_PATH_ANYWHERE_RE.search(s)
+    return s[m.start():] if m else s
+
+def fix_mojibake_cp1251_utf8(s: str):
+    """
+    Repair classic mojibake: UTF-8 bytes decoded as cp1251 (e.g. 'РњСѓ...' -> 'Му...').
+    """
+    if not s:
+        return None
+    if ("Р" not in s and "С" not in s) or len(s) < 4:
+        return None
+    try:
+        repaired = s.encode("cp1251", errors="strict").decode("utf-8", errors="strict")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return None
+    return repaired if repaired and repaired != s else None
+
+_AUDIO_EXT = ('.mp3', '.flac', '.wav', '.ogg', '.m4a', '.wma', '.aac')
+
+def upgrade_path_mojibake(filepath: str) -> str:
+    """If path is already drive/UNC-valid but folders are cp1251 mojibake, repair whole path."""
+    if not filepath or ("Р" not in filepath and "С" not in filepath):
+        return filepath
+    r = fix_mojibake_cp1251_utf8(filepath)
+    if not r:
+        return filepath
+    r = strip_garbage_prefix_to_path(clean_string(r))
+    if not looks_like_windows_path(r) or not any(ext in r.lower() for ext in _AUDIO_EXT):
+        return filepath
+    return r
 
 def extract_filename(path):
     if not path:
@@ -42,7 +85,7 @@ def normalize_path(path):
         path = path.replace('//', '/')
     return path
 
-def decode_string_with_null(data, start_pos):
+def decode_string_with_null(data, start_pos, *, hint=None):
     if start_pos >= len(data):
         return "", start_pos
     end_pos = start_pos
@@ -52,18 +95,52 @@ def decode_string_with_null(data, start_pos):
     next_pos = end_pos + 1 if end_pos < len(data) and data[end_pos] == 0 else end_pos
     if not raw_bytes:
         return "", next_pos
-    for encoding in ['utf-8', 'windows-1251', 'cp1251', 'latin-1']:
+
+    def _postprocess(decoded: str) -> str:
+        cleaned = clean_string(decoded)
+        if hint == "path":
+            cleaned = strip_garbage_prefix_to_path(cleaned)
+        return cleaned
+
+    try:
+        decoded = raw_bytes.decode("utf-8", errors="surrogateescape")
+        cleaned = _postprocess(decoded)
+        if cleaned:
+            if hint != "path" or looks_like_windows_path(cleaned):
+                return cleaned, next_pos
+            repaired = fix_mojibake_cp1251_utf8(cleaned)
+            if repaired:
+                repaired = _postprocess(repaired)
+                if looks_like_windows_path(repaired):
+                    return repaired, next_pos
+    except Exception:
+        pass
+
+    encodings = ["windows-1251", "cp1251"] if hint == "path" else ["windows-1251", "cp1251", "latin-1"]
+    for encoding in encodings:
         try:
             decoded = raw_bytes.decode(encoding)
-            cleaned = clean_string(decoded)
-            if cleaned:
-                return cleaned, next_pos
-        except:
+            cleaned = _postprocess(decoded)
+            if not cleaned:
+                continue
+            if hint == "path":
+                if looks_like_windows_path(cleaned):
+                    return cleaned, next_pos
+                repaired = fix_mojibake_cp1251_utf8(cleaned)
+                if repaired:
+                    repaired = _postprocess(repaired)
+                    if looks_like_windows_path(repaired):
+                        return repaired, next_pos
+                continue
+            return cleaned, next_pos
+        except Exception:
             continue
+
     try:
-        decoded = raw_bytes.decode('utf-8', errors='replace')
-        return clean_string(decoded), next_pos
-    except:
+        decoded = raw_bytes.decode("utf-8", errors="replace")
+        cleaned = _postprocess(decoded)
+        return cleaned, next_pos
+    except Exception:
         return "", next_pos
 
 def find_rating(data, start_pos, end_pos=None):
@@ -143,9 +220,15 @@ def format_duration(seconds):
 
 def parse_track_structure(data, start_pos, length_dict):
     pos = start_pos
-    filepath, pos = decode_string_with_null(data, pos)
-    if not filepath or not any(ext in filepath.lower() for ext in ['.mp3', '.flac', '.wav', '.ogg', '.m4a', '.wma', '.aac']):
+    filepath, pos = decode_string_with_null(data, pos, hint="path")
+    filepath = strip_garbage_prefix_to_path(filepath)
+    if (
+        not filepath
+        or not looks_like_windows_path(filepath)
+        or not any(ext in filepath.lower() for ext in _AUDIO_EXT)
+    ):
         return None, start_pos + 1
+    filepath = upgrade_path_mojibake(filepath)
     track = {"File Path": filepath}
     length = find_length_for_track(filepath, length_dict)
     track["Length"] = length
@@ -176,8 +259,13 @@ def parse_track_structure(data, start_pos, length_dict):
     track["Rating"] = find_rating(data, pos)[0]
     while pos < len(data) - 10:
         if data[pos] != 0:
-            test_str, _ = decode_string_with_null(data, pos)
-            if test_str and any(ext in test_str.lower() for ext in ['.mp3', '.flac', '.wav']):
+            test_str, _ = decode_string_with_null(data, pos, hint="path")
+            test_str = strip_garbage_prefix_to_path(test_str)
+            if (
+                test_str
+                and looks_like_windows_path(test_str)
+                and any(ext in test_str.lower() for ext in ['.mp3', '.flac', '.wav'])
+            ):
                 break
         pos += 1
     return track, pos
