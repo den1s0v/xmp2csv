@@ -1,0 +1,402 @@
+"""
+XMPlay Library CLI Exporter
+Использование: python xmplay_cli.py [
+"""
+
+import os
+import sys
+import argparse
+import struct
+import csv
+import re
+from openpyxl import Workbook
+from openpyxl.utils import get_column_letter
+from openpyxl.styles import Font, Alignment, Border, Side, PatternFill
+
+def clean_string(value):
+    if not isinstance(value, str):
+        return str(value) if value is not None else ""
+    cleaned = ''.join(c for c in value if (32 <= ord(c) <= 126) or (ord(c) >= 1024 and ord(c) <= 1114111))
+    return ' '.join(cleaned.split()).strip()
+
+def extract_filename(path):
+    if not path:
+        return ""
+    if '/' in path:
+        return path.split('/')[-1]
+    elif '\\' in path:
+        return path.split('\\')[-1]
+    return path
+
+def normalize_path(path):
+    if not path:
+        return ""
+    path = str(path)
+    path = os.path.expandvars(path)
+    try:
+        path = os.path.normpath(path)
+    except:
+        pass
+    path = path.lower().replace('\\', '/').strip().strip('"').strip("'")
+    while '//' in path:
+        path = path.replace('//', '/')
+    return path
+
+def decode_string_with_null(data, start_pos):
+    if start_pos >= len(data):
+        return "", start_pos
+    end_pos = start_pos
+    while end_pos < len(data) and data[end_pos] != 0:
+        end_pos += 1
+    raw_bytes = data[start_pos:end_pos]
+    next_pos = end_pos + 1 if end_pos < len(data) and data[end_pos] == 0 else end_pos
+    if not raw_bytes:
+        return "", next_pos
+    for encoding in ['utf-8', 'windows-1251', 'cp1251', 'latin-1']:
+        try:
+            decoded = raw_bytes.decode(encoding)
+            cleaned = clean_string(decoded)
+            if cleaned:
+                return cleaned, next_pos
+        except:
+            continue
+    try:
+        decoded = raw_bytes.decode('utf-8', errors='replace')
+        return clean_string(decoded), next_pos
+    except:
+        return "", next_pos
+
+def find_rating(data, start_pos, end_pos=None):
+    if end_pos is None:
+        end_pos = min(start_pos + 100, len(data))
+    for i in range(start_pos, end_pos - 2):
+        if data[i] == 0x69 and data[i + 1] == 0x2E and 0 <= data[i + 2] <= 5:
+            return data[i + 2], i + 3
+    return 0, start_pos
+
+def parse_pls_file(pls_path):
+    lengths = {}
+    if not os.path.exists(pls_path):
+        return lengths
+    try:
+        with open(pls_path, 'r', encoding='utf-8-sig') as f:
+            content = f.read()
+    except:
+        try:
+            with open(pls_path, 'r', encoding='windows-1251') as f:
+                content = f.read()
+        except:
+            return lengths
+    lines = content.split('\n')
+    file_dict, length_dict = {}, {}
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith(';') or line.startswith('#'):
+            continue
+        if line.lower().startswith('file'):
+            if '=' in line:
+                key, value = line.split('=', 1)
+                num = key[4:].strip()
+                if num.isdigit():
+                    file_dict[num] = value.strip()
+        elif line.lower().startswith('length'):
+            if '=' in line:
+                key, value = line.split('=', 1)
+                num = key[6:].strip()
+                if num.isdigit():
+                    try:
+                        length_dict[num] = int(float(value.strip()))
+                    except:
+                        pass
+    for num in file_dict:
+        if num in length_dict:
+            path = file_dict[num]
+            lengths[normalize_path(path)] = {
+                'length': length_dict[num],
+                'original': path,
+                'filename': extract_filename(path)
+            }
+    return lengths
+
+def find_length_for_track(track_path, length_dict):
+    if not track_path or not length_dict:
+        return 0
+    normalized_track = normalize_path(track_path)
+    if normalized_track in length_dict:
+        return length_dict[normalized_track]['length']
+    if '%' in track_path:
+        expanded = normalize_path(os.path.expandvars(track_path))
+        if expanded in length_dict:
+            return length_dict[expanded]['length']
+    track_filename = extract_filename(track_path).lower()
+    for info in length_dict.values():
+        if track_filename == info['filename'].lower():
+            return info['length']
+    return 0
+
+def format_duration(seconds):
+    try:
+        seconds = int(seconds)
+        return f"{seconds // 60:02d}:{seconds % 60:02d}" if seconds > 0 else "00:00"
+    except:
+        return "00:00"
+
+def parse_track_structure(data, start_pos, length_dict):
+    pos = start_pos
+    filepath, pos = decode_string_with_null(data, pos)
+    if not filepath or not any(ext in filepath.lower() for ext in ['.mp3', '.flac', '.wav', '.ogg', '.m4a', '.wma', '.aac']):
+        return None, start_pos + 1
+    track = {"File Path": filepath}
+    length = find_length_for_track(filepath, length_dict)
+    track["Length"] = length
+    track["Duration"] = format_duration(length)
+    for field in ["Short Name", "Title", "Artist", "Album", "Year"]:
+        value, pos = decode_string_with_null(data, pos)
+        track[field] = value
+    if pos + 1 < len(data) and data[pos] == 0 and data[pos + 1] == 0:
+        pos += 2
+    elif pos < len(data) and data[pos] == 0:
+        pos += 1
+    if pos < len(data) and data[pos] != 0:
+        genre, pos = decode_string_with_null(data, pos)
+        track["Genre"] = genre
+    else:
+        track["Genre"] = ""
+        while pos < len(data) and data[pos] == 0:
+            pos += 1
+    if pos + 1 < len(data) and data[pos] == 0 and data[pos + 1] == 0:
+        pos += 2
+    elif pos < len(data) and data[pos] == 0:
+        pos += 1
+    if pos < len(data) and data[pos] != 0:
+        file_type, pos = decode_string_with_null(data, pos)
+        track["Type"] = file_type
+    else:
+        track["Type"] = ""
+    track["Rating"] = find_rating(data, pos)[0]
+    while pos < len(data) - 10:
+        if data[pos] != 0:
+            test_str, _ = decode_string_with_null(data, pos)
+            if test_str and any(ext in test_str.lower() for ext in ['.mp3', '.flac', '.wav']):
+                break
+        pos += 1
+    return track, pos
+
+def find_all_tracks(data, length_dict):
+    tracks, pos = [], 0
+    while pos < len(data) - 50:
+        track, new_pos = parse_track_structure(data, pos, length_dict)
+        if track and track.get("File Path"):
+            tracks.append(track)
+            pos = new_pos
+        else:
+            pos += 1
+    return tracks
+
+def create_excel_file(tracks, filename, quiet=False):
+    if not tracks:
+        return False
+    try:
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "XMPlay Library"
+        headers = ["File Path", "Short Name", "Title", "Artist", "Album", "Year",
+                   "Genre", "Type", "Length (sec)", "Duration", "Rating"]
+        header_font = Font(bold=True, color="FFFFFF", size=11)
+        header_fill = PatternFill(start_color="366092", end_color="366092", fill_type="solid")
+        border = Border(left=Side(style='thin'), right=Side(style='thin'),
+                        top=Side(style='thin'), bottom=Side(style='thin'))
+        for col, header in enumerate(headers, 1):
+            cell = ws.cell(row=1, column=col, value=header)
+            cell.font = header_font
+            cell.fill = header_fill
+            cell.alignment = Alignment(horizontal='center')
+            cell.border = border
+        col_widths = {'A': 60, 'B': 25, 'C': 35, 'D': 25, 'E': 30, 'F': 10,
+                      'G': 20, 'H': 10, 'I': 12, 'J': 10, 'K': 8}
+        for col, width in col_widths.items():
+            ws.column_dimensions[col].width = width
+        for row_idx, track in enumerate(tracks, 2):
+            values = [
+                track.get("File Path", ""),
+                track.get("Short Name", ""),
+                track.get("Title", ""),
+                track.get("Artist", ""),
+                track.get("Album", ""),
+                track.get("Year", ""),
+                track.get("Genre", ""),
+                track.get("Type", ""),
+                track.get("Length", 0),
+                track.get("Duration", "00:00"),
+                track.get("Rating", 0)
+            ]
+            for col_idx, value in enumerate(values, 1):
+                cell = ws.cell(row=row_idx, column=col_idx, value=value)
+                cell.border = border
+                cell.alignment = Alignment(vertical='top')
+                if col_idx == 11:
+                    if value == 5:
+                        cell.fill = PatternFill(start_color="C6EFCE", end_color="C6EFCE", fill_type="solid")
+                        cell.font = Font(bold=True)
+                    elif value == 4:
+                        cell.fill = PatternFill(start_color="FFEB9C", end_color="FFEB9C", fill_type="solid")
+                    elif value == 3:
+                        cell.fill = PatternFill(start_color="FFC7CE", end_color="FFC7CE", fill_type="solid")
+                elif col_idx == 9 and value > 0:
+                    cell.fill = PatternFill(start_color="E6F3FF", end_color="E6F3FF", fill_type="solid")
+        ws.auto_filter.ref = f"A1:K1"
+        ws.freeze_panes = "A2"
+        wb.save(filename)
+        if not quiet:
+            print(f"Excel: {filename}")
+        return True
+    except Exception as e:
+        if not quiet:
+            print(f"Excel error: {e}", file=sys.stderr)
+        return False
+
+def create_csv_file(tracks, filename, quiet=False):
+    if not tracks:
+        return False
+    try:
+        headers = ["File Path", "Short Name", "Title", "Artist", "Album", "Year",
+                   "Genre", "Type", "Length (sec)", "Duration", "Rating"]
+        with open(filename, 'w', newline='', encoding='utf-8-sig') as f:
+            writer = csv.DictWriter(f, fieldnames=headers)
+            writer.writeheader()
+            for track in tracks:
+                writer.writerow({
+                    "File Path": track.get("File Path", ""),
+                    "Short Name": track.get("Short Name", ""),
+                    "Title": track.get("Title", ""),
+                    "Artist": track.get("Artist", ""),
+                    "Album": track.get("Album", ""),
+                    "Year": track.get("Year", ""),
+                    "Genre": track.get("Genre", ""),
+                    "Type": track.get("Type", ""),
+                    "Length (sec)": track.get("Length", 0),
+                    "Duration": track.get("Duration", "00:00"),
+                    "Rating": track.get("Rating", 0)
+                })
+        if not quiet:
+            print(f"CSV: {filename}")
+        return True
+    except Exception as e:
+        if not quiet:
+            print(f"CSV error: {e}", file=sys.stderr)
+        return False
+
+def export_library(library_path, pls_path, output_xlsx, output_csv,
+                   export_xlsx, export_csv, quiet, force):
+    if not os.path.exists(library_path):
+        if not quiet:
+            print(f"Library not found: {library_path}", file=sys.stderr)
+        return 1
+
+    if not force:
+        if export_xlsx and os.path.exists(output_xlsx):
+            if not quiet:
+                print(f"{output_xlsx} exists. Use --force to overwrite", file=sys.stderr)
+            return 1
+        if export_csv and os.path.exists(output_csv):
+            if not quiet:
+                print(f"{output_csv} exists. Use --force to overwrite", file=sys.stderr)
+            return 1
+
+    length_dict = parse_pls_file(pls_path) if os.path.exists(pls_path) else {}
+
+    try:
+        with open(library_path, "rb") as f:
+            data = f.read()
+    except Exception as e:
+        if not quiet:
+            print(f"Read error: {e}", file=sys.stderr)
+        return 1
+
+    tracks = find_all_tracks(data, length_dict)
+    if not tracks:
+        if not quiet:
+            print("No tracks found", file=sys.stderr)
+        return 1
+
+    if not quiet:
+        print(f"Found {len(tracks)} tracks")
+        with_len = sum(1 for t in tracks if t.get("Length", 0) > 0)
+        print(f"  With duration: {with_len} ({with_len/len(tracks)*100:.1f}%)")
+        with_rating = sum(1 for t in tracks if t.get("Rating", 0) > 0)
+        print(f"  With rating >0: {with_rating} ({with_rating/len(tracks)*100:.1f}%)")
+
+    success = True
+    if export_xlsx:
+        success &= create_excel_file(tracks, output_xlsx, quiet)
+    if export_csv:
+        success &= create_csv_file(tracks, output_csv, quiet)
+
+    return 0 if success else 1
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="XMPlay Library Exporter (CLI)",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  python xmplay_cli.py
+  python xmplay_cli.py --xlsx report.xlsx
+  python xmplay_cli.py --csv --quiet
+  python xmplay_cli.py --both --force
+  python xmplay_cli.py --library my.lib --pls my.pls
+        """
+    )
+
+    parser.add_argument('--library', default='xmplay.library',
+                        help='Path to library file (default: xmplay.library)')
+    parser.add_argument('--pls', default='xmplay.pls',
+                        help='Path to PLS file with durations (default: xmplay.pls)')
+
+    output_group = parser.add_mutually_exclusive_group()
+    output_group.add_argument('--xlsx', metavar='FILE',
+                              help='Export to XLSX only')
+    output_group.add_argument('--csv', metavar='FILE',
+                              help='Export to CSV only')
+    output_group.add_argument('--both', action='store_true',
+                              help='Export to both formats (default)')
+
+    parser.add_argument('--output-xlsx', default='xmplay_export.xlsx',
+                        help='XLSX filename if not specified (default: xmplay_export.xlsx)')
+    parser.add_argument('--output-csv', default='xmplay_export.csv',
+                        help='CSV filename if not specified (default: xmplay_export.csv)')
+
+    parser.add_argument('--quiet', '-q', action='store_true',
+                        help='Quiet mode (errors only)')
+    parser.add_argument('--force', '-f', action='store_true',
+                        help='Overwrite existing files')
+    parser.add_argument('--version', action='version', version='xmplay_cli 1.0')
+
+    args = parser.parse_args()
+
+    if args.xlsx:
+        export_xlsx, export_csv = True, False
+        xlsx_file, csv_file = args.xlsx, None
+    elif args.csv:
+        export_xlsx, export_csv = False, True
+        xlsx_file, csv_file = None, args.csv
+    else:
+        export_xlsx, export_csv = True, True
+        xlsx_file = args.xlsx if args.xlsx else args.output_xlsx
+        csv_file = args.csv if args.csv else args.output_csv
+
+    exit_code = export_library(
+        library_path=args.library,
+        pls_path=args.pls,
+        output_xlsx=xlsx_file,
+        output_csv=csv_file,
+        export_xlsx=export_xlsx,
+        export_csv=export_csv,
+        quiet=args.quiet,
+        force=args.force
+    )
+
+    sys.exit(exit_code)
+
+if __name__ == "__main__":
+    main()
