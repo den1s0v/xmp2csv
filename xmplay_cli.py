@@ -250,10 +250,8 @@ def parse_track_structure(data, start_pos, length_dict):
     for field in ["Short Name", "Title", "Artist", "Album", "Year"]:
         value, pos = decode_string_with_null(data, pos)
         track[field] = value
-    pos = skip_field_padding(data, pos)
     track["Track"], pos = decode_string_with_null(data, pos)
     track["Genre"], pos = decode_string_with_null(data, pos)
-    pos = skip_field_padding(data, pos)
     track["Comment"], pos = decode_string_with_null(data, pos)
     track["Type"], pos = decode_string_with_null(data, pos)
     track["Rating"] = find_rating(data, pos)[0]
