@@ -276,8 +276,9 @@ def parse_track_structure(data, start_pos, length_dict):
     track["Type"], pos = decode_string_with_null(data, pos)
     pos_after_type = pos
     bin_start = pos_after_type
-    while bin_start < len(data) and data[bin_start] == 0:
-        bin_start += 1
+    # while bin_start < len(data) and data[bin_start] == 0:
+    if 1:
+        bin_start += 1  # skipping one 0 after Type
     last_unix = play_count = lib_unix = 0
     rating = 0
     marker_ok = False
