@@ -218,6 +218,14 @@ def format_duration(seconds):
     except:
         return "00:00"
 
+def skip_field_padding(data, pos):
+    """Optional extra null byte(s) between null-terminated strings in library records."""
+    if pos + 1 < len(data) and data[pos] == 0 and data[pos + 1] == 0:
+        return pos + 2
+    if pos < len(data) and data[pos] == 0:
+        return pos + 1
+    return pos
+
 def parse_track_structure(data, start_pos, length_dict):
     pos = start_pos
     filepath, pos = decode_string_with_null(data, pos, hint="path")
@@ -236,26 +244,12 @@ def parse_track_structure(data, start_pos, length_dict):
     for field in ["Short Name", "Title", "Artist", "Album", "Year"]:
         value, pos = decode_string_with_null(data, pos)
         track[field] = value
-    if pos + 1 < len(data) and data[pos] == 0 and data[pos + 1] == 0:
-        pos += 2
-    elif pos < len(data) and data[pos] == 0:
-        pos += 1
-    if pos < len(data) and data[pos] != 0:
-        genre, pos = decode_string_with_null(data, pos)
-        track["Genre"] = genre
-    else:
-        track["Genre"] = ""
-        while pos < len(data) and data[pos] == 0:
-            pos += 1
-    if pos + 1 < len(data) and data[pos] == 0 and data[pos + 1] == 0:
-        pos += 2
-    elif pos < len(data) and data[pos] == 0:
-        pos += 1
-    if pos < len(data) and data[pos] != 0:
-        file_type, pos = decode_string_with_null(data, pos)
-        track["Type"] = file_type
-    else:
-        track["Type"] = ""
+    pos = skip_field_padding(data, pos)
+    track["Track"], pos = decode_string_with_null(data, pos)
+    track["Genre"], pos = decode_string_with_null(data, pos)
+    pos = skip_field_padding(data, pos)
+    track["Comment"], pos = decode_string_with_null(data, pos)
+    track["Type"], pos = decode_string_with_null(data, pos)
     track["Rating"] = find_rating(data, pos)[0]
     while pos < len(data) - 10:
         if data[pos] != 0:
@@ -289,7 +283,8 @@ def create_excel_file(tracks, filename, quiet=False):
         ws = wb.active
         ws.title = "XMPlay Library"
         headers = ["File Path", "Short Name", "Title", "Artist", "Album", "Year",
-                   "Genre", "Type", "Length (sec)", "Duration", "Rating"]
+                   "Track", "Comment", "Genre", "Type",
+                   "Length (sec)", "Duration", "Rating"]
         header_font = Font(bold=True, color="FFFFFF", size=11)
         header_fill = PatternFill(start_color="366092", end_color="366092", fill_type="solid")
         border = Border(left=Side(style='thin'), right=Side(style='thin'),
@@ -301,7 +296,7 @@ def create_excel_file(tracks, filename, quiet=False):
             cell.alignment = Alignment(horizontal='center')
             cell.border = border
         col_widths = {'A': 60, 'B': 25, 'C': 35, 'D': 25, 'E': 30, 'F': 10,
-                      'G': 20, 'H': 10, 'I': 12, 'J': 10, 'K': 8}
+                      'G': 8, 'H': 28, 'I': 20, 'J': 10, 'K': 12, 'L': 10, 'M': 8}
         for col, width in col_widths.items():
             ws.column_dimensions[col].width = width
         for row_idx, track in enumerate(tracks, 2):
@@ -312,6 +307,8 @@ def create_excel_file(tracks, filename, quiet=False):
                 track.get("Artist", ""),
                 track.get("Album", ""),
                 track.get("Year", ""),
+                track.get("Track", ""),
+                track.get("Comment", ""),
                 track.get("Genre", ""),
                 track.get("Type", ""),
                 track.get("Length", 0),
@@ -322,7 +319,7 @@ def create_excel_file(tracks, filename, quiet=False):
                 cell = ws.cell(row=row_idx, column=col_idx, value=value)
                 cell.border = border
                 cell.alignment = Alignment(vertical='top')
-                if col_idx == 11:
+                if col_idx == 13:
                     if value == 5:
                         cell.fill = PatternFill(start_color="C6EFCE", end_color="C6EFCE", fill_type="solid")
                         cell.font = Font(bold=True)
@@ -330,9 +327,9 @@ def create_excel_file(tracks, filename, quiet=False):
                         cell.fill = PatternFill(start_color="FFEB9C", end_color="FFEB9C", fill_type="solid")
                     elif value == 3:
                         cell.fill = PatternFill(start_color="FFC7CE", end_color="FFC7CE", fill_type="solid")
-                elif col_idx == 9 and value > 0:
+                elif col_idx == 11 and value > 0:
                     cell.fill = PatternFill(start_color="E6F3FF", end_color="E6F3FF", fill_type="solid")
-        ws.auto_filter.ref = f"A1:K1"
+        ws.auto_filter.ref = "A1:M1"
         ws.freeze_panes = "A2"
         wb.save(filename)
         if not quiet:
@@ -348,7 +345,8 @@ def create_csv_file(tracks, filename, quiet=False):
         return False
     try:
         headers = ["File Path", "Short Name", "Title", "Artist", "Album", "Year",
-                   "Genre", "Type", "Length (sec)", "Duration", "Rating"]
+                   "Track", "Comment", "Genre", "Type",
+                   "Length (sec)", "Duration", "Rating"]
         with open(filename, 'w', newline='', encoding='utf-8-sig') as f:
             writer = csv.DictWriter(f, fieldnames=headers)
             writer.writeheader()
@@ -360,6 +358,8 @@ def create_csv_file(tracks, filename, quiet=False):
                     "Artist": track.get("Artist", ""),
                     "Album": track.get("Album", ""),
                     "Year": track.get("Year", ""),
+                    "Track": track.get("Track", ""),
+                    "Comment": track.get("Comment", ""),
                     "Genre": track.get("Genre", ""),
                     "Type": track.get("Type", ""),
                     "Length (sec)": track.get("Length", 0),
