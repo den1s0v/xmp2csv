@@ -276,14 +276,14 @@ def parse_track_structure(data, start_pos, length_dict):
     track["Type"], pos = decode_string_with_null(data, pos)
     pos_after_type = pos
     bin_start = pos_after_type
-    # while bin_start < len(data) and data[bin_start] == 0:
-    if 1:
-        bin_start += 1  # skipping one 0 after Type
-    last_unix = play_count = lib_unix = 0
+    while bin_start < len(data) and data[bin_start] == 0:
+        bin_start += 1
+    last_unix = file_size = play_count = lib_unix = 0
     rating = 0
     marker_ok = False
     if bin_start + RECORD_BINARY_TAIL <= len(data):
-        _, last_unix, _, play_count, lib_unix = struct.unpack_from("<5I", data, bin_start)
+        # uint32: reserved, Last play, File size (bytes), Play count, In library since
+        _, last_unix, file_size, play_count, lib_unix = struct.unpack_from("<5I", data, bin_start)
         if data[bin_start + 20] == 0x2E:
             r = data[bin_start + 21]
             if 0 <= r <= 5:
@@ -293,6 +293,7 @@ def parse_track_structure(data, start_pos, length_dict):
         rating = find_rating(data, pos_after_type)[0]
     track["Play count"] = play_count
     track["Rating"] = rating
+    track["Size (bytes)"] = file_size
     track["Last play"] = format_unix_local(last_unix)
     track["In library since"] = format_unix_local(lib_unix)
     pos = bin_start + RECORD_BINARY_TAIL if bin_start + RECORD_BINARY_TAIL <= len(data) else bin_start
@@ -329,7 +330,7 @@ def create_excel_file(tracks, filename, quiet=False):
         ws.title = "XMPlay Library"
         headers = ["File Path", "Short Name", "Title", "Artist", "Album", "Year",
                    "Play count", "Track", "Comment", "Genre", "Type",
-                   "Last play", "In library since",
+                   "Size (bytes)", "Last play", "In library since",
                    "Length (sec)", "Duration", "Rating"]
         header_font = Font(bold=True, color="FFFFFF", size=11)
         header_fill = PatternFill(start_color="366092", end_color="366092", fill_type="solid")
@@ -343,7 +344,7 @@ def create_excel_file(tracks, filename, quiet=False):
             cell.border = border
         col_widths = {'A': 60, 'B': 25, 'C': 35, 'D': 25, 'E': 30, 'F': 10,
                       'G': 10, 'H': 8, 'I': 28, 'J': 20, 'K': 10,
-                      'L': 19, 'M': 19, 'N': 12, 'O': 10, 'P': 8}
+                      'L': 12, 'M': 19, 'N': 19, 'O': 12, 'P': 10, 'Q': 8}
         for col, width in col_widths.items():
             ws.column_dimensions[col].width = width
         for row_idx, track in enumerate(tracks, 2):
@@ -359,6 +360,7 @@ def create_excel_file(tracks, filename, quiet=False):
                 track.get("Comment", ""),
                 track.get("Genre", ""),
                 track.get("Type", ""),
+                track.get("Size (bytes)", 0),
                 track.get("Last play", ""),
                 track.get("In library since", ""),
                 track.get("Length", 0),
@@ -369,7 +371,7 @@ def create_excel_file(tracks, filename, quiet=False):
                 cell = ws.cell(row=row_idx, column=col_idx, value=value)
                 cell.border = border
                 cell.alignment = Alignment(vertical='top')
-                if col_idx == 16:
+                if col_idx == 17:
                     if value == 5:
                         cell.fill = PatternFill(start_color="C6EFCE", end_color="C6EFCE", fill_type="solid")
                         cell.font = Font(bold=True)
@@ -377,9 +379,9 @@ def create_excel_file(tracks, filename, quiet=False):
                         cell.fill = PatternFill(start_color="FFEB9C", end_color="FFEB9C", fill_type="solid")
                     elif value == 3:
                         cell.fill = PatternFill(start_color="FFC7CE", end_color="FFC7CE", fill_type="solid")
-                elif col_idx == 14 and value > 0:
+                elif col_idx == 15 and value > 0:
                     cell.fill = PatternFill(start_color="E6F3FF", end_color="E6F3FF", fill_type="solid")
-        ws.auto_filter.ref = "A1:P1"
+        ws.auto_filter.ref = "A1:Q1"
         ws.freeze_panes = "A2"
         wb.save(filename)
         if not quiet:
@@ -396,7 +398,7 @@ def create_csv_file(tracks, filename, quiet=False):
     try:
         headers = ["File Path", "Short Name", "Title", "Artist", "Album", "Year",
                    "Play count", "Track", "Comment", "Genre", "Type",
-                   "Last play", "In library since",
+                   "Size (bytes)", "Last play", "In library since",
                    "Length (sec)", "Duration", "Rating"]
         with open(filename, 'w', newline='', encoding='utf-8-sig') as f:
             writer = csv.DictWriter(f, fieldnames=headers)
@@ -414,6 +416,7 @@ def create_csv_file(tracks, filename, quiet=False):
                     "Comment": track.get("Comment", ""),
                     "Genre": track.get("Genre", ""),
                     "Type": track.get("Type", ""),
+                    "Size (bytes)": track.get("Size (bytes)", 0),
                     "Last play": track.get("Last play", ""),
                     "In library since": track.get("In library since", ""),
                     "Length (sec)": track.get("Length", 0),
