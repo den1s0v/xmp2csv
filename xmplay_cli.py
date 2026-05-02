@@ -23,6 +23,12 @@ def clean_string(value):
     cleaned = ''.join(c for c in value if (32 <= ord(c) <= 126) or (ord(c) >= 1024 and ord(c) <= 1114111))
     return ' '.join(cleaned.split()).strip()
 
+def utf8_writable(s: str) -> str:
+    """Strip lone surrogates so strings can be encoded as UTF-8 (CSV/XML/Excel)."""
+    if not s:
+        return s
+    return "".join(c if not (0xD800 <= ord(c) <= 0xDFFF) else "\ufffd" for c in s)
+
 def looks_like_windows_path(s: str) -> bool:
     if not s:
         return False
@@ -97,13 +103,13 @@ def decode_string_with_null(data, start_pos, *, hint=None):
         return "", next_pos
 
     def _postprocess(decoded: str) -> str:
-        cleaned = clean_string(decoded)
+        cleaned = utf8_writable(clean_string(decoded))
         if hint == "path":
             cleaned = strip_garbage_prefix_to_path(cleaned)
         return cleaned
 
     try:
-        decoded = raw_bytes.decode("utf-8", errors="surrogateescape")
+        decoded = raw_bytes.decode("utf-8", errors="replace")
         cleaned = _postprocess(decoded)
         if cleaned:
             if hint != "path" or looks_like_windows_path(cleaned):
