@@ -29,14 +29,14 @@ pip install openpyxl
 ### Базовое использование
 ```bash
 cd C:/path/to/xmplay40
-python xmplay_cli.py
+python xmp2csv.py
 ```
 По умолчанию ищет файлы `xmplay.library` и `xmplay.pls` (опционально, для извлечения длительностей) в текущей директории и создаёт оба формата экспорта.
 
 ### Пример с явными путями (для Windows)
 
 ```bat
-python xmplay_cli.py --force --library C:/path/to/xmplay40/xmplay.library --pls C:/path/to/xmplay40/xmplay.pls
+python xmp2csv.py --force --library C:/path/to/xmplay40/xmplay.library --pls C:/path/to/xmplay40/xmplay.pls
 ```
 
 ### Параметры командной строки
