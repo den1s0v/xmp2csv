@@ -1,6 +1,6 @@
 """
 XMPlay Library CLI Exporter
-Использование: python xmplay_cli.py [
+Использование: python xmp2csv.py [
 """
 
 import os
@@ -485,11 +485,11 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  python xmplay_cli.py
-  python xmplay_cli.py --xlsx report.xlsx
-  python xmplay_cli.py --csv --quiet
-  python xmplay_cli.py --both --force
-  python xmplay_cli.py --library my.lib --pls my.pls
+  python xmp2csv.py
+  python xmp2csv.py --xlsx report.xlsx
+  python xmp2csv.py --csv --quiet
+  python xmp2csv.py --both --force
+  python xmp2csv.py --library my.lib --pls my.pls
         """
     )
 
@@ -515,7 +515,7 @@ Examples:
                         help='Quiet mode (errors only)')
     parser.add_argument('--force', '-f', action='store_true',
                         help='Overwrite existing files')
-    parser.add_argument('--version', action='version', version='xmplay_cli 1.0')
+    parser.add_argument('--version', action='version', version='xmp2csv 1.0')
 
     args = parser.parse_args()
 
