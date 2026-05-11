@@ -1,6 +1,7 @@
 # XMPlay Library CLI Exporter
 
-Утилита командной строки для экспорта библиотеки медиаплеера XMPlay в структурированные форматы XLSX и CSV.
+Утилита командной строки для экспорта библиотеки любимого автором аудиоплеера XMPlay в XLSX и CSV.
+[XMPlay website](https://www.un4seen.com), [new official website](https://support.xmplay.com).
 
 ## Возможности
 
